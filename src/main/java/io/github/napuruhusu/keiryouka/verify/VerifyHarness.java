@@ -1,0 +1,206 @@
+package io.github.napuruhusu.keiryouka.verify;
+
+import io.github.napuruhusu.keiryouka.Keiryouka;
+import io.github.napuruhusu.keiryouka.KeiryoukaConfig;
+import io.github.napuruhusu.keiryouka.Probe;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.ChunkStatus;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.server.ServerStartedEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import org.slf4j.Logger;
+
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+/**
+ * 検証ハーネス。サーバーが起動したあと、決まったチャンクを生成して、ブロックの指紋をファイルに書き出す。
+ *
+ * <p>バニラ処理（{@code KEIRYOUKA_ENABLED=false}）で作った指紋と、最適化を入れて作った指紋を比べれば、
+ * 「出力がバニラとブロック単位で同じか」を調べられる。比べる単位は2つ。
+ * <ul>
+ *   <li>{@code T}（地形）: 地形・表面・洞窟の掘り込みまで（ChunkStatus.LIQUID_CARVERS）。
+ *       ここまでは周りのチャンクの生成順に影響されないので、バニラ同士でも毎回まったく同じになるはず。</li>
+ *   <li>{@code F}（完成）: 木や鉱石などの地物まで含めた完成状態（ChunkStatus.FULL）。
+ *       地物は隣のチャンクと重なる場所で生成順の影響を受けうるので、バニラ同士でも違うことがありうる。
+ *       そのため、バニラを2回作って、毎回同じになったチャンクだけを比べる。</li>
+ * </ul>
+ *
+ * <p>サーバーは止めずに、1ティックにつき数十ミリ秒ぶんだけ進める。生成の待ち中も、サーバーは普通に回り続ける。
+ *
+ * <p>出力は {@code # } で始まる説明行と、{@code 種別 cx cz 指紋} の行。最後の {@code # done} 行があれば最後まで終わっている。
+ */
+public final class VerifyHarness {
+    private static final Logger LOGGER = Keiryouka.LOGGER;
+    /** 1ティックで検証に使ってよい時間。長すぎるとサーバーが追いつけなくなる。 */
+    private static final long TICK_BUDGET_NANOS = 35_000_000L;
+    private static final long LOG_INTERVAL_NANOS = 10_000_000_000L;
+
+    private MinecraftServer server;
+    private ServerLevel level;
+    private List<VerifyPlan.Target> targets;
+    private int next;
+    private BufferedWriter out;
+    private boolean finished;
+    private boolean halt;
+
+    private long startNanos;
+    private long lastLogNanos;
+    private long terrainNanos;
+    private long fullNanos;
+    private int terrainCount;
+    private int fullCount;
+
+    @SubscribeEvent
+    public void onServerStarted(ServerStartedEvent event) {
+        if (server != null) {
+            return;
+        }
+        try {
+            server = event.getServer();
+            level = server.overworld();
+            halt = KeiryoukaConfig.flag("keiryouka.verify.halt", "KEIRYOUKA_VERIFY_HALT", true);
+            int range = KeiryoukaConfig.integer("keiryouka.verify.range", "KEIRYOUKA_VERIFY_RANGE", 1500);
+            int terrainPatches = KeiryoukaConfig.integer("keiryouka.verify.terrain.patches", "KEIRYOUKA_VERIFY_TERRAIN_PATCHES", 4);
+            int terrainSize = KeiryoukaConfig.integer("keiryouka.verify.terrain.size", "KEIRYOUKA_VERIFY_TERRAIN_SIZE", 12);
+            int fullPatches = KeiryoukaConfig.integer("keiryouka.verify.full.patches", "KEIRYOUKA_VERIFY_FULL_PATCHES", 2);
+            int fullSize = KeiryoukaConfig.integer("keiryouka.verify.full.size", "KEIRYOUKA_VERIFY_FULL_SIZE", 8);
+
+            long seed = level.getSeed();
+            targets = VerifyPlan.plan(seed, terrainPatches, terrainSize, fullPatches, fullSize, range);
+
+            Path path = Path.of(KeiryoukaConfig.VERIFY_OUT);
+            if (path.getParent() != null) {
+                Files.createDirectories(path.getParent());
+            }
+            out = Files.newBufferedWriter(path, StandardCharsets.UTF_8);
+            out.write("# keiryouka-verify 1\n");
+            out.write("# seed " + seed + "\n");
+            out.write("# enabled " + KeiryoukaConfig.ENABLED + "\n");
+            out.write("# terrain_patches " + terrainPatches + " size " + terrainSize + "\n");
+            out.write("# full_patches " + fullPatches + " size " + fullSize + "\n");
+            out.write("# targets " + targets.size() + "\n");
+            out.flush();
+
+            startNanos = System.nanoTime();
+            lastLogNanos = startNanos;
+            LOGGER.info("[{}] verification started: seed={}, enabled={}, targets={}",
+                    Keiryouka.MOD_ID, seed, KeiryoukaConfig.ENABLED, targets.size());
+        } catch (Throwable t) {
+            fail(t);
+        }
+    }
+
+    @SubscribeEvent
+    public void onServerTick(TickEvent.ServerTickEvent event) {
+        if (event.phase != TickEvent.Phase.END || targets == null || finished) {
+            return;
+        }
+        try {
+            long deadline = System.nanoTime() + TICK_BUDGET_NANOS;
+            do {
+                if (next >= targets.size()) {
+                    finish();
+                    return;
+                }
+                process(targets.get(next++));
+            } while (System.nanoTime() < deadline);
+
+            long now = System.nanoTime();
+            if (now - lastLogNanos >= LOG_INTERVAL_NANOS) {
+                lastLogNanos = now;
+                LOGGER.info("[{}] verification progress: {}/{}", Keiryouka.MOD_ID, next, targets.size());
+            }
+        } catch (Throwable t) {
+            fail(t);
+        }
+    }
+
+    private void process(VerifyPlan.Target target) throws IOException {
+        boolean terrain = target.stage() == VerifyPlan.TERRAIN;
+        // 地形は「掘り込みまで」で止める。それより先（地物）は、隣のチャンクの生成を引き起こすので頼まない。
+        ChunkStatus status = terrain ? ChunkStatus.LIQUID_CARVERS : ChunkStatus.FULL;
+
+        long begin = System.nanoTime();
+        ChunkAccess chunk = level.getChunkSource().getChunk(target.cx(), target.cz(), status, true);
+        long took = System.nanoTime() - begin;
+        if (chunk == null) {
+            throw new IllegalStateException("chunk was not generated: " + target);
+        }
+
+        long hash = hash(chunk);
+        out.write(target.stage() + " " + target.cx() + " " + target.cz() + " " + String.format("%016x", hash) + "\n");
+
+        if (terrain) {
+            terrainNanos += took;
+            terrainCount++;
+        } else {
+            fullNanos += took;
+            fullCount++;
+        }
+    }
+
+    /** チャンクの全ブロックを、下の段から順に混ぜる。ブロックは登録番号で表す。 */
+    private static long hash(ChunkAccess chunk) {
+        long hash = BlockHash.start();
+        for (LevelChunkSection section : chunk.getSections()) {
+            for (int y = 0; y < 16; y++) {
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        hash = BlockHash.mix(hash, Block.getId(section.getBlockState(x, y, z)));
+                    }
+                }
+            }
+        }
+        return hash;
+    }
+
+    private void finish() throws IOException {
+        finished = true;
+        long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+        out.write("# noise_chunks " + Probe.NOISE_CHUNKS.get() + "\n");
+        out.write("# terrain_chunks " + terrainCount + " ms " + terrainNanos / 1_000_000L + "\n");
+        out.write("# full_chunks " + fullCount + " ms " + fullNanos / 1_000_000L + "\n");
+        out.write("# elapsed_ms " + elapsedMs + "\n");
+        out.write("# done\n");
+        out.flush();
+        out.close();
+        LOGGER.info("[{}] verification finished: {} chunks in {} ms (noise_chunks={})",
+                Keiryouka.MOD_ID, targets.size(), elapsedMs, Probe.NOISE_CHUNKS.get());
+        exit(0);
+    }
+
+    private void fail(Throwable t) {
+        finished = true;
+        LOGGER.error("[{}] verification failed", Keiryouka.MOD_ID, t);
+        try {
+            if (out != null) {
+                out.write("# error " + t + "\n");
+                out.flush();
+                out.close();
+            }
+        } catch (IOException ignored) {
+            // 書けないときは、ログに出した内容で判断する。
+        }
+        exit(1);
+    }
+
+    private void exit(int code) {
+        System.out.flush();
+        System.err.flush();
+        if (halt || code != 0) {
+            // ワールドの保存を待たずに止める。検証用のワールドは使い捨てで、結果はもうファイルに書いてある。
+            Runtime.getRuntime().halt(code);
+        } else if (server != null) {
+            server.halt(false);
+        }
+    }
+}

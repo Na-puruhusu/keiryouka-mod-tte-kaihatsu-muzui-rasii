@@ -1,0 +1,120 @@
+name: verify
+
+# build が成功したあと、できた jar を本物の Forge 専用サーバー（製品版と同じ構成）に入れて動かし、
+#   1. MOD が読み込まれ、Mixin が効くこと
+#   2. バニラ処理で作った地形と、最適化ありで作った地形が、ブロック単位で一致すること
+# を確かめる。バニラ側は2回作って、バニラ同士が一致する（検証の土台が成り立つ）ことも見る。
+on:
+  workflow_run:
+    workflows: [build]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: 'jar を取り出す build の実行 ID（空なら、この ref で最後に成功した build）'
+        default: ''
+      terrain_patches:
+        description: '地形だけ比べるパッチの数'
+        default: '4'
+      terrain_size:
+        description: 'そのパッチの1辺（チャンク）'
+        default: '12'
+      full_patches:
+        description: '完成状態まで作って比べるパッチの数'
+        default: '2'
+      full_size:
+        description: 'そのパッチの1辺（チャンク）'
+        default: '8'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: ['12345', '-987654321', '20201207']
+    env:
+      KEIRYOUKA_VERIFY_TERRAIN_PATCHES: ${{ inputs.terrain_patches || '4' }}
+      KEIRYOUKA_VERIFY_TERRAIN_SIZE: ${{ inputs.terrain_size || '12' }}
+      KEIRYOUKA_VERIFY_FULL_PATCHES: ${{ inputs.full_patches || '2' }}
+      KEIRYOUKA_VERIFY_FULL_SIZE: ${{ inputs.full_size || '8' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # build と同じコミットの tools/ を使う。
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Read the versions
+        run: |
+          echo "MC=$(sed -n 's/^minecraft_version=//p' gradle.properties | tr -d '\r')" >> "$GITHUB_ENV"
+          echo "FORGE=$(sed -n 's/^forge_version=//p' gradle.properties | tr -d '\r')" >> "$GITHUB_ENV"
+
+      - name: Restore the Forge server
+        uses: actions/cache@v4
+        with:
+          path: forge-base
+          key: forge-server-${{ env.MC }}-${{ env.FORGE }}
+
+      - name: Install the Forge server
+        run: |
+          chmod +x tools/*.sh
+          tools/setup_forge_server.sh forge-base
+
+      - name: Download the jar built by the build workflow
+        run: |
+          run_id="${{ github.event.workflow_run.id }}"
+          if [ -z "$run_id" ]; then
+            run_id="${{ inputs.build_run_id }}"
+          fi
+          if [ -z "$run_id" ]; then
+            run_id="$(gh run list --workflow build.yml --branch "${{ github.ref_name }}" --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+          fi
+          echo "build run: ${run_id}"
+          gh run download "$run_id" --name keiryouka-jar --dir jar
+          ls -l jar
+
+      - name: Run 1/3 - vanilla processing (optimizations off)
+        env:
+          SEED: ${{ matrix.seed }}
+        run: |
+          BASE_DIR=forge-base RUN_DIR=forge-run MOD_JAR="$(ls jar/*.jar | head -n 1)" \
+          ENABLED=false OUT=out/vanilla-a.txt tools/run_server.sh
+
+      - name: Run 2/3 - vanilla processing again
+        env:
+          SEED: ${{ matrix.seed }}
+        run: |
+          BASE_DIR=forge-base RUN_DIR=forge-run MOD_JAR="$(ls jar/*.jar | head -n 1)" \
+          ENABLED=false OUT=out/vanilla-b.txt tools/run_server.sh
+
+      - name: Run 3/3 - with the optimizations
+        env:
+          SEED: ${{ matrix.seed }}
+        run: |
+          BASE_DIR=forge-base RUN_DIR=forge-run MOD_JAR="$(ls jar/*.jar | head -n 1)" \
+          ENABLED=true OUT=out/mod.txt tools/run_server.sh
+
+      - name: Compare
+        run: |
+          python3 tools/compare_hashes.py \
+            --vanilla-a out/vanilla-a.txt --vanilla-b out/vanilla-b.txt --mod out/mod.txt
+
+      - name: Save the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-${{ matrix.seed }}
+          path: out/
+          if-no-files-found: warn

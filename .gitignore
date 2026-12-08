@@ -20,6 +20,16 @@ build
 # other
 eclipse
 run
+run-data
+*.log
 
 # Files from Forge MDK
 forge*changelog.txt
+
+# 検証の作業場所（CI で作られる）
+__pycache__
+*.pyc
+forge-base
+forge-run
+out
+jar
