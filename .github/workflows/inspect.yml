@@ -1,0 +1,49 @@
+name: inspect
+
+# 開発用。Minecraft 1.20.1 の指定したクラスをデコンパイルして、暗号化した形で artifact に保存する。
+# 最適化を差し込む場所を、実際のコードで確かめるために使う。
+# このリポジトリは公開なので、Mojang のコードは平文で載せない（ログにも出さない）。
+# 暗号化には tools/inspect_pub.pem（公開鍵）を使う。読めるのは秘密鍵を持つ開発者だけ。
+on:
+  workflow_dispatch:
+    inputs:
+      classes:
+        description: 'クラス名（net/minecraft/... 形式、空白区切り。内部クラスも含めて取り出す）'
+        required: true
+        default: 'net/minecraft/world/level/levelgen/NoiseChunk net/minecraft/world/level/levelgen/DensityFunctions'
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare the Minecraft jar (ForgeGradle)
+        run: |
+          chmod +x gradlew tools/*.sh
+          ./gradlew compileJava --stacktrace
+
+      - name: Decompile and encrypt
+        env:
+          CLASSES: ${{ inputs.classes }}
+        run: |
+          # shellcheck disable=SC2086
+          tools/inspect.sh inspect-out $CLASSES
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inspect
+          path: inspect-out/
+          retention-days: 3
+          if-no-files-found: error
