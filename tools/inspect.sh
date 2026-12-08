@@ -33,11 +33,19 @@ curl -fsSL --retry 5 --retry-delay 5 -o "$work/vineflower.jar" \
   "https://repo1.maven.org/maven2/org/vineflower/vineflower/${vineflower_version}/vineflower-${vineflower_version}.jar"
 
 : > "$out/classes.txt"
+found=0
 for cls in "$@"; do
-  unzip -o -q "$jar" "${cls}.class" -d "$work/classes" || { echo "クラスが見つかりません: $cls" >&2; exit 1; }
-  unzip -o -q "$jar" "${cls}\$*.class" -d "$work/classes" 2>/dev/null || true
-  echo "$cls" >> "$out/classes.txt"
+  if unzip -o -q "$jar" "${cls}.class" -d "$work/classes" 2>/dev/null; then
+    unzip -o -q "$jar" "${cls}\$*.class" -d "$work/classes" 2>/dev/null || true
+    echo "$cls" >> "$out/classes.txt"
+    found=$((found + 1))
+  else
+    # 名前の見当違いに気づけるよう、同じ名前のクラスがどこにあるかを出す（クラス名だけで、コードは出さない）。
+    echo "クラスが見つかりません: $cls （同じ名前の候補:）" >&2
+    unzip -Z1 "$jar" | grep "/${cls##*/}\.class\$" | head -n 5 >&2 || true
+  fi
 done
+[ "$found" -ge 1 ] || { echo "取り出せたクラスが1つもありません" >&2; exit 1; }
 echo "取り出したクラスファイル: $(find "$work/classes" -name '*.class' | wc -l)"
 
 java -jar "$work/vineflower.jar" -dgs=1 -asc=1 -rsy=1 -e="$jar" "$work/classes" "$work/decompiled" > "$work/vineflower.log" 2>&1 || {
