@@ -51,7 +51,7 @@ jobs:
           # build と同じコミットの tools/ を使う。
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'

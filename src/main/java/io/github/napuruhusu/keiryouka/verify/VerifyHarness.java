@@ -27,7 +27,7 @@ import java.util.List;
  * <p>バニラ処理（{@code KEIRYOUKA_ENABLED=false}）で作った指紋と、最適化を入れて作った指紋を比べれば、
  * 「出力がバニラとブロック単位で同じか」を調べられる。比べる単位は2つ。
  * <ul>
- *   <li>{@code T}（地形）: 地形・表面・洞窟の掘り込みまで（ChunkStatus.LIQUID_CARVERS）。
+ *   <li>{@code T}（地形）: 地形・表面・洞窟の掘り込みまで（ChunkStatus.CARVERS。1.20.1 では、地物の前の最後の段階）。
  *       ここまでは周りのチャンクの生成順に影響されないので、バニラ同士でも毎回まったく同じになるはず。</li>
  *   <li>{@code F}（完成）: 木や鉱石などの地物まで含めた完成状態（ChunkStatus.FULL）。
  *       地物は隣のチャンクと重なる場所で生成順の影響を受けうるので、バニラ同士でも違うことがありうる。
@@ -127,7 +127,7 @@ public final class VerifyHarness {
     private void process(VerifyPlan.Target target) throws IOException {
         boolean terrain = target.stage() == VerifyPlan.TERRAIN;
         // 地形は「掘り込みまで」で止める。それより先（地物）は、隣のチャンクの生成を引き起こすので頼まない。
-        ChunkStatus status = terrain ? ChunkStatus.LIQUID_CARVERS : ChunkStatus.FULL;
+        ChunkStatus status = terrain ? ChunkStatus.CARVERS : ChunkStatus.FULL;
 
         long begin = System.nanoTime();
         ChunkAccess chunk = level.getChunkSource().getChunk(target.cx(), target.cz(), status, true);
