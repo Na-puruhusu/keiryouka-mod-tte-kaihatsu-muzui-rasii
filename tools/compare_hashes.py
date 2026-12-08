@@ -24,6 +24,7 @@ def load(path):
     hashes = {}
     done = False
     errors = []
+    stages = {}  # (phase, name) -> (calls, wall_ms, cpu_ms or None)
     with open(path, encoding="utf-8") as f:
         for raw in f:
             line = raw.rstrip("\n")
@@ -35,12 +36,90 @@ def load(path):
                     done = True
                 elif key == "error":
                     errors.append(value)
+                elif key == "stage":
+                    # 例: "T2 noise_fill calls 256 wall_ms 1234.5 cpu_ms 1200.0"
+                    t = value.split()
+                    if len(t) == 8 and t[2] == "calls" and t[4] == "wall_ms" and t[6] == "cpu_ms":
+                        cpu = None if t[7] == "-" else float(t[7])
+                        stages[(t[0], t[1])] = (int(t[3]), float(t[5]), cpu)
                 else:
                     meta[key] = value
                 continue
             stage, cx, cz, digest = line.split(" ")
             hashes[(stage, int(cx), int(cz))] = digest
-    return meta, hashes, done, errors
+    return meta, hashes, done, errors, stages
+
+
+# 1チャンクにつき1回走る工程（光は別。下の share を参照）
+CHUNK_STAGES = ["structure_starts", "structure_references", "biomes", "noise_fill", "surface", "carvers", "features"]
+
+
+def timing_report(runs):
+    """工程ごとの時間の表。バニラ2回と最適化ありを並べる（CI の実行機は揺れるので、バニラ同士の差が目安になる）。"""
+    names = list(runs)
+    out = []
+    phases = []
+    for _, _, _, _, stages in runs.values():
+        for phase, _ in stages:
+            if phase not in phases:
+                phases.append(phase)
+    if not phases:
+        return out
+    order = ["structure_starts", "structure_references", "biomes", "noise_fill", "noise_corners", "noise_cells",
+             "surface", "carvers", "features", "light"]
+    out.append("工程ごとの時間（呼び出し回数、壁時計の合計 ms、1回あたり ms）。T1=地形の前半（暖機を含む）、T2=地形の後半、F=地物の段階")
+    for phase in ("T1", "T2", "F", "ALL"):
+        if phase not in phases:
+            continue
+        out.append("[%s]" % phase)
+        out.append("  %-22s" % "stage" + "".join("%-34s" % n for n in names))
+        for stage in order:
+            cells = []
+            seen = False
+            for n in names:
+                st = runs[n][4].get((phase, stage))
+                if st is None or st[0] == 0:
+                    cells.append("%-34s" % "-")
+                    continue
+                seen = True
+                calls, wall, _ = st
+                cells.append("%-34s" % ("%d  %.0f ms  %.3f /call" % (calls, wall, wall / calls)))
+            if seen:
+                out.append("  %-22s" % stage + "".join(cells))
+    # 1チャンクあたりの内訳（T2 の落ち着いた値。地物と光は F から）
+    out.append("1チャンクあたりの見積り（ms。T2 の工程別の平均＋F の地物。光は F の光の合計÷地物の回数）")
+    for n in names:
+        stages = runs[n][4]
+
+        def avg(phase, stage):
+            st = stages.get((phase, stage))
+            return st[1] / st[0] if st and st[0] else None
+
+        parts = {}
+        for stage in CHUNK_STAGES:
+            v = avg("F", stage) if stage == "features" else avg("T2", stage)
+            if v is not None:
+                parts[stage] = v
+        f_feat = stages.get(("F", "features"))
+        f_light = stages.get(("F", "light"))
+        if f_feat and f_feat[0] and f_light:
+            parts["light"] = f_light[1] / f_feat[0]
+        total = sum(parts.values())
+        if total > 0:
+            share = "  ".join("%s %.2f (%.0f%%)" % (k, v, 100.0 * v / total) for k, v in parts.items())
+            out.append("  %-9s 合計 %.2f ms/chunk: %s" % (n, total, share))
+            fill_st = stages.get(("T2", "noise_fill"))
+            corners_st = stages.get(("T2", "noise_corners"))
+            cells_st = stages.get(("T2", "noise_cells"))
+            if fill_st and fill_st[0] and corners_st and cells_st:
+                # 角点とセルは1チャンクの中で何度も呼ばれるので、doFill の回数（=チャンク数）で割って1チャンクあたりにする。
+                fill = fill_st[1] / fill_st[0]
+                corners = corners_st[1] / fill_st[0]
+                cells = cells_st[1] / fill_st[0]
+                out.append("  %-9s noise_fill %.2f ms/chunk の内訳: 角点 %.2f ms（%.0f%%）、セル %.2f ms（%.0f%%）、残り（ブロックごとの処理）%.2f ms"
+                           % ("", fill, corners, 100.0 * corners / fill, cells, 100.0 * cells / fill,
+                              fill - corners - cells))
+    return out
 
 
 def count(keys, stage):
@@ -66,7 +145,7 @@ def main():
     problems = []
     notes = []
 
-    for name, (meta, hashes, done, errors) in runs.items():
+    for name, (meta, hashes, done, errors, _) in runs.items():
         if errors:
             problems.append("%s: ハーネスがエラーで止まった: %s" % (name, errors[0]))
         if not done:
@@ -75,7 +154,7 @@ def main():
         if expected == 0 or len(hashes) != expected:
             problems.append("%s: 指紋の数が合わない（期待 %d、実際 %d）" % (name, expected, len(hashes)))
 
-    seeds = {meta.get("seed") for meta, _, _, _ in runs.values()}
+    seeds = {meta.get("seed") for meta, _, _, _, _ in runs.values()}
     if len(seeds) != 1:
         problems.append("実行ごとにシードが違う: %s" % sorted(seeds, key=str))
 
@@ -122,11 +201,12 @@ def main():
     lines.append("seed = %s" % runs["mod"][0].get("seed"))
     lines.append("比べたチャンク: 地形 %d、地物 %d（全体 %d、うち地物の不安定 %d は除外）"
                  % (count(compared, "T"), count(compared, "F"), len(a), len(unstable_full)))
-    for name, (meta, _, _, _) in runs.items():
+    for name, (meta, _, _, _, _) in runs.items():
         lines.append("%-9s noise_chunks=%s terrain=%s features=%s elapsed_ms=%s enabled=%s"
                      % (name, meta.get("noise_chunks"), meta.get("terrain_chunks"), meta.get("features_chunks"),
                         meta.get("elapsed_ms"), meta.get("enabled")))
     lines.extend("メモ: " + n for n in notes)
+    lines.extend(timing_report(runs))
     if problems:
         lines.extend("NG: " + p for p in problems)
     else:

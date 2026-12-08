@@ -58,6 +58,13 @@ public final class VerifyHarness {
     private int terrainCount;
     private int featuresCount;
 
+    /** 工程ごとの時間の集計を取る時点: 開始、地形の前半の終わり、地形の終わり、最後。 */
+    private int terrainTargets;
+    private int processed;
+    private long[] snapStart;
+    private long[] snapTerrainMid;
+    private long[] snapTerrainEnd;
+
     @SubscribeEvent
     public void onServerStarted(ServerStartedEvent event) {
         if (server != null) {
@@ -82,7 +89,7 @@ public final class VerifyHarness {
                 Files.createDirectories(path.getParent());
             }
             out = Files.newBufferedWriter(path, StandardCharsets.UTF_8);
-            out.write("# keiryouka-verify 2\n");
+            out.write("# keiryouka-verify 3\n");
             out.write("# seed " + seed + "\n");
             out.write("# enabled " + KeiryoukaConfig.ENABLED + "\n");
             out.write("# terrain_patches " + terrainPatches + " size " + terrainSize + "\n");
@@ -91,6 +98,8 @@ public final class VerifyHarness {
             out.write("# targets " + hashed + "\n");
             out.flush();
 
+            terrainTargets = (int) targets.stream().filter(t -> t.stage() == VerifyPlan.TERRAIN).count();
+            snapStart = Probe.snapshot();
             startNanos = System.nanoTime();
             lastLogNanos = startNanos;
             LOGGER.info("[{}] verification started: seed={}, enabled={}, requests={}, hashed={}",
@@ -151,6 +160,15 @@ public final class VerifyHarness {
             featuresNanos += took;
             featuresCount++;
         }
+
+        // 工程ごとの時間は、地形の前半（JIT の暖機を含む）、後半（落ち着いた状態）、地物の段階に分けて出す。
+        processed++;
+        if (terrainTargets >= 2 && processed == terrainTargets / 2) {
+            snapTerrainMid = Probe.snapshot();
+        }
+        if (terrainTargets >= 1 && processed == terrainTargets) {
+            snapTerrainEnd = Probe.snapshot();
+        }
     }
 
     /** チャンクの全ブロックを、下の段から順に混ぜる。ブロックは登録番号で表す。 */
@@ -175,12 +193,25 @@ public final class VerifyHarness {
         out.write("# terrain_chunks " + terrainCount + " ms " + terrainNanos / 1_000_000L + "\n");
         out.write("# features_chunks " + featuresCount + " ms " + featuresNanos / 1_000_000L + "\n");
         out.write("# elapsed_ms " + elapsedMs + "\n");
+        writeStages();
         out.write("# done\n");
         out.flush();
         out.close();
         LOGGER.info("[{}] verification finished: {} requests in {} ms (noise_chunks={})",
                 Keiryouka.MOD_ID, targets.size(), elapsedMs, Probe.NOISE_CHUNKS.get());
         exit(0);
+    }
+
+    /** 工程ごとの時間（呼び出し回数・壁時計・CPU）。T1=地形の前半、T2=地形の後半、F=地物の段階。 */
+    private void writeStages() throws IOException {
+        long[] end = Probe.snapshot();
+        if (snapTerrainMid != null && snapTerrainEnd != null) {
+            out.write(Probe.describe("T1", snapStart, snapTerrainMid));
+            out.write(Probe.describe("T2", snapTerrainMid, snapTerrainEnd));
+            out.write(Probe.describe("F", snapTerrainEnd, end));
+        } else {
+            out.write(Probe.describe("ALL", snapStart, end));
+        }
     }
 
     private void fail(Throwable t) {

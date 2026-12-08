@@ -1,15 +1,132 @@
 package io.github.napuruhusu.keiryouka;
 
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
 
 /**
- * Mixin が実際に効いていることを、検証ハーネスが確かめるための数え上げ。
+ * 計測用の数え上げ。Mixin が実際に効いていることの確認と、チャンク生成の各工程にかかる時間の計測に使う。
  * Mixin クラスから直接触れられるように、Mixin のパッケージの外に置く。
+ *
+ * <p>何も変えない計測だけの仕組みで、地形・地物の出力には触れない。ワールドが生成される各スレッドから呼ばれるので、
+ * 集計は {@link LongAdder} で行い、開始時刻はスレッドごとに持つ。
  */
 public final class Probe {
     /** 生成された NoiseChunk（地形密度の計算単位。1チャンクにつき1つ）の数。 */
     public static final AtomicLong NOISE_CHUNKS = new AtomicLong();
 
+    /** チャンク生成の工程。名前は出力ファイルにそのまま書く。 */
+    public enum Stage {
+        STRUCTURE_STARTS("structure_starts", true, false),
+        STRUCTURE_REFERENCES("structure_references", true, false),
+        BIOMES("biomes", true, false),
+        /** 地形密度の計算とブロックの配置（NoiseBasedChunkGenerator.doFill 全体）。 */
+        NOISE_FILL("noise_fill", true, false),
+        /** doFill のうち、角点（4×8×4 ブロックの格子の頂点）の密度を計算する部分。ノイズの計算の大半はここ。 */
+        NOISE_CORNERS("noise_corners", false, true),
+        /** doFill のうち、セルを選んで、セル内のブロックごとの値を補間で作る部分。 */
+        NOISE_CELLS("noise_cells", false, true),
+        SURFACE("surface", true, false),
+        CARVERS("carvers", true, false),
+        FEATURES("features", true, false),
+        /** 光の計算（光専用のスレッドで走る）。 */
+        LIGHT("light", true, false);
+
+        public final String label;
+        /** このスレッド CPU 時間も測る（呼び出し回数が少ない工程だけ。細かい工程は壁時計だけ）。 */
+        final boolean cpuTimed;
+        /** doFill の中で呼ばれたときだけ数える（高さの問い合わせなど、doFill の外の呼び出しを除く）。 */
+        final boolean onlyInsideFill;
+        final LongAdder calls = new LongAdder();
+        final LongAdder wallNanos = new LongAdder();
+        final LongAdder cpuNanos = new LongAdder();
+
+        Stage(String label, boolean cpuTimed, boolean onlyInsideFill) {
+            this.label = label;
+            this.cpuTimed = cpuTimed;
+            this.onlyInsideFill = onlyInsideFill;
+        }
+    }
+
+    private static final Stage[] STAGES = Stage.values();
+    private static final ThreadMXBean THREADS = ManagementFactory.getThreadMXBean();
+    private static final boolean CPU_TIME = THREADS.isCurrentThreadCpuTimeSupported();
+
+    private static final class ThreadState {
+        boolean filling;
+        final long[] wallStart = new long[STAGES.length];
+        final long[] cpuStart = new long[STAGES.length];
+    }
+
+    private static final ThreadLocal<ThreadState> STATE = ThreadLocal.withInitial(ThreadState::new);
+
     private Probe() {
+    }
+
+    private static long cpuNow() {
+        return CPU_TIME ? THREADS.getCurrentThreadCpuTime() : 0L;
+    }
+
+    /** 工程の開始。同じスレッドで同じ工程が入れ子になることはない（途中で例外が出たら、その回は数えない）。 */
+    public static void enter(Stage stage) {
+        ThreadState state = STATE.get();
+        int i = stage.ordinal();
+        if (stage.onlyInsideFill && !state.filling) {
+            state.wallStart[i] = 0L;
+            return;
+        }
+        if (stage == Stage.NOISE_FILL) {
+            state.filling = true;
+        }
+        state.cpuStart[i] = stage.cpuTimed ? cpuNow() : 0L;
+        state.wallStart[i] = System.nanoTime();
+    }
+
+    /** 工程の終わり。 */
+    public static void exit(Stage stage) {
+        ThreadState state = STATE.get();
+        int i = stage.ordinal();
+        long begin = state.wallStart[i];
+        if (stage == Stage.NOISE_FILL) {
+            state.filling = false;
+        }
+        if (begin == 0L) {
+            return;
+        }
+        state.wallStart[i] = 0L;
+        stage.wallNanos.add(System.nanoTime() - begin);
+        if (stage.cpuTimed) {
+            stage.cpuNanos.add(cpuNow() - state.cpuStart[i]);
+        }
+        stage.calls.increment();
+    }
+
+    /** いまの集計を、工程ごとに {回数, 壁時計 ns, CPU ns} の並びで返す。2つの時点の差で、その間の値が分かる。 */
+    public static long[] snapshot() {
+        long[] result = new long[STAGES.length * 3];
+        for (int i = 0; i < STAGES.length; i++) {
+            result[i * 3] = STAGES[i].calls.sum();
+            result[i * 3 + 1] = STAGES[i].wallNanos.sum();
+            result[i * 3 + 2] = STAGES[i].cpuNanos.sum();
+        }
+        return result;
+    }
+
+    /** {@link #snapshot()} の2点の差を、出力ファイルの行にする: {@code stage <phase> <name> calls N wall_ms X cpu_ms Y}。 */
+    public static String describe(String phase, long[] from, long[] to) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < STAGES.length; i++) {
+            long calls = to[i * 3] - from[i * 3];
+            double wallMs = (to[i * 3 + 1] - from[i * 3 + 1]) / 1_000_000.0;
+            String cpu = STAGES[i].cpuTimed
+                    ? String.format(java.util.Locale.ROOT, "%.1f", (to[i * 3 + 2] - from[i * 3 + 2]) / 1_000_000.0)
+                    : "-";
+            sb.append("# stage ").append(phase).append(' ').append(STAGES[i].label)
+                    .append(" calls ").append(calls)
+                    .append(String.format(java.util.Locale.ROOT, " wall_ms %.1f", wallMs))
+                    .append(" cpu_ms ").append(cpu).append('\n');
+        }
+        return sb.toString();
     }
 }
