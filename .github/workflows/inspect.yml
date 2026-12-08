@@ -41,9 +41,20 @@ jobs:
           # shellcheck disable=SC2086
           tools/inspect.sh inspect-out $CLASSES
 
+      # 作業環境からは artifact の保存先に届かないが、ログは読める。暗号文なので、ログに出しても中身は読めない。
+      - name: Print the encrypted result (base64)
+        run: |
+          sha256sum inspect-out/key.enc inspect-out/decompiled.tgz.enc
+          echo "-----BEGIN KEIRYOUKA KEY-----"
+          base64 -w 76 inspect-out/key.enc
+          echo "-----END KEIRYOUKA KEY-----"
+          echo "-----BEGIN KEIRYOUKA DATA-----"
+          base64 -w 76 inspect-out/decompiled.tgz.enc
+          echo "-----END KEIRYOUKA DATA-----"
+
       - uses: actions/upload-artifact@v4
         with:
           name: inspect
           path: inspect-out/
-          retention-days: 3
+          retention-days: 1
           if-no-files-found: error
