@@ -1,5 +1,6 @@
 package io.github.napuruhusu.keiryouka.verify;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -16,6 +17,8 @@ public final class VerifyPlanTest {
         counts();
         noDuplicatesAndSeparated();
         keepsAwayFromOrigin();
+        featuresPatchesArePreparedFirst();
+        innerChunksAreSurroundedByPreparedOnes();
         hashIsSensitive();
         System.out.println("VerifyPlanTest ok (" + checks + " checks)");
     }
@@ -34,33 +37,32 @@ public final class VerifyPlanTest {
 
     private static void counts() {
         List<VerifyPlan.Target> plan = VerifyPlan.plan(7L, 3, 10, 2, 6, 1500);
-        long terrain = plan.stream().filter(t -> t.stage() == VerifyPlan.TERRAIN).count();
-        long full = plan.stream().filter(t -> t.stage() == VerifyPlan.FULL).count();
-        check(terrain == 3 * 10 * 10, "terrain count");
-        check(full == 2 * 6 * 6, "full count");
+        check(count(plan, VerifyPlan.TERRAIN) == 3 * 10 * 10, "terrain count");
+        check(count(plan, VerifyPlan.PREPARE) == 2 * 8 * 8, "prepare count (inner + one ring)");
+        check(count(plan, VerifyPlan.FEATURES) == 2 * 6 * 6, "features count (inner only)");
+        check(plan.stream().filter(VerifyPlan.Target::hashed).count() == 3 * 10 * 10 + 2 * 6 * 6, "hashed count");
     }
 
     private static void noDuplicatesAndSeparated() {
         for (long seed = -20; seed <= 20; seed++) {
             List<VerifyPlan.Target> plan = VerifyPlan.plan(seed, 6, 16, 4, 12, 1500);
-            Set<Long> seen = new HashSet<>();
+            Set<String> seen = new HashSet<>();
             for (VerifyPlan.Target t : plan) {
-                long key = ((long) t.cx() << 32) ^ (t.cz() & 0xFFFFFFFFL);
-                check(seen.add(key), "duplicate chunk " + t + " seed " + seed);
+                check(seen.add(t.stage() + ":" + t.cx() + ":" + t.cz()), "duplicate " + t + " seed " + seed);
             }
-            // 地形と完成のパッチは、互いに PATCH_MARGIN 以上離れている。
+            // 地形のチャンクと、地物（下ごしらえを含む）のチャンクは、PATCH_MARGIN 以上離れている。
             for (VerifyPlan.Target a : plan) {
                 if (a.stage() != VerifyPlan.TERRAIN) {
                     continue;
                 }
                 for (VerifyPlan.Target b : plan) {
-                    if (b.stage() != VerifyPlan.FULL) {
+                    if (b.stage() == VerifyPlan.TERRAIN) {
                         continue;
                     }
                     int dx = Math.abs(a.cx() - b.cx());
                     int dz = Math.abs(a.cz() - b.cz());
                     if (Math.max(dx, dz) < VerifyPlan.PATCH_MARGIN) {
-                        throw new AssertionError("terrain and full chunks too close: " + a + " " + b + " seed " + seed);
+                        throw new AssertionError("terrain and features chunks too close: " + a + " " + b + " seed " + seed);
                     }
                 }
             }
@@ -73,6 +75,41 @@ public final class VerifyPlanTest {
             for (VerifyPlan.Target t : VerifyPlan.plan(seed, 6, 16, 4, 12, 1500)) {
                 check(Math.max(Math.abs(t.cx()), Math.abs(t.cz())) > VerifyPlan.ORIGIN_MARGIN,
                         "too close to the origin: " + t);
+            }
+        }
+    }
+
+    /** 地形のあとに、(下ごしらえ → 指紋) の組がパッチの数だけ並ぶ。 */
+    private static void featuresPatchesArePreparedFirst() {
+        List<VerifyPlan.Target> plan = VerifyPlan.plan(99L, 2, 5, 3, 4, 1500);
+        StringBuilder runs = new StringBuilder();
+        char last = 0;
+        for (VerifyPlan.Target t : plan) {
+            if (t.stage() != last) {
+                runs.append(t.stage());
+                last = t.stage();
+            }
+        }
+        check(runs.toString().equals("TPFPFPF"), "stage order must be T then (P F) per patch, got " + runs);
+    }
+
+    /** 指紋を取る内側のチャンクは、周囲8つも含めて、すべて先に下ごしらえされている。 */
+    private static void innerChunksAreSurroundedByPreparedOnes() {
+        for (long seed = 0; seed < 30; seed++) {
+            List<VerifyPlan.Target> plan = VerifyPlan.plan(seed, 0, 4, 3, 6, 1500);
+            Set<String> prepared = new HashSet<>();
+            List<VerifyPlan.Target> order = new ArrayList<>(plan);
+            for (VerifyPlan.Target t : order) {
+                if (t.stage() == VerifyPlan.PREPARE) {
+                    prepared.add(t.cx() + ":" + t.cz());
+                } else if (t.stage() == VerifyPlan.FEATURES) {
+                    for (int dz = -1; dz <= 1; dz++) {
+                        for (int dx = -1; dx <= 1; dx++) {
+                            check(prepared.contains((t.cx() + dx) + ":" + (t.cz() + dz)),
+                                    "neighbour of " + t + " was not prepared yet");
+                        }
+                    }
+                }
             }
         }
     }
@@ -98,6 +135,10 @@ public final class VerifyPlanTest {
         int[] shorter = new int[values.length - 1];
         System.arraycopy(values, 0, shorter, 0, shorter.length);
         check(base != fold(shorter), "length must matter");
+    }
+
+    private static long count(List<VerifyPlan.Target> plan, char stage) {
+        return plan.stream().filter(t -> t.stage() == stage).count();
     }
 
     private static long fold(int[] values) {

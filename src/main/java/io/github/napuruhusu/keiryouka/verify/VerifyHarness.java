@@ -22,16 +22,15 @@ import java.nio.file.Path;
 import java.util.List;
 
 /**
- * 検証ハーネス。サーバーが起動したあと、決まったチャンクを生成して、ブロックの指紋をファイルに書き出す。
+ * 検証ハーネス。サーバーが起動したあと、決まったチャンクを決まった順に生成して、ブロックの指紋をファイルに書き出す。
  *
  * <p>バニラ処理（{@code KEIRYOUKA_ENABLED=false}）で作った指紋と、最適化を入れて作った指紋を比べれば、
- * 「出力がバニラとブロック単位で同じか」を調べられる。比べる単位は2つ。
+ * 「出力がバニラとブロック単位で同じか」を調べられる。比べる単位は2つ（詳しくは {@link VerifyPlan}）。
  * <ul>
- *   <li>{@code T}（地形）: 地形・表面・洞窟の掘り込みまで（ChunkStatus.CARVERS。1.20.1 では、地物の前の最後の段階）。
- *       ここまでは周りのチャンクの生成順に影響されないので、バニラ同士でも毎回まったく同じになるはず。</li>
- *   <li>{@code F}（完成）: 木や鉱石などの地物まで含めた完成状態（ChunkStatus.FULL）。
- *       地物は隣のチャンクと重なる場所で生成順の影響を受けうるので、バニラ同士でも違うことがありうる。
- *       そのため、バニラを2回作って、毎回同じになったチャンクだけを比べる。</li>
+ *   <li>{@code T}（地形）: 地形・表面・洞窟の掘り込みまで（ChunkStatus.CARVERS。1.20.1 では地物の前の最後の段階）。
+ *       周りのチャンクの生成順に影響されないので、バニラ同士でも毎回まったく同じになるはず。</li>
+ *   <li>{@code F}（地物）: 木や鉱石などの地物まで（ChunkStatus.FEATURES）。地物は隣のチャンクにはみ出して置かれる。
+ *       そのため生成の順を固定し、1チャンクずつ順に作る。</li>
  * </ul>
  *
  * <p>サーバーは止めずに、1ティックにつき数十ミリ秒ぶんだけ進める。生成の待ち中も、サーバーは普通に回り続ける。
@@ -55,9 +54,9 @@ public final class VerifyHarness {
     private long startNanos;
     private long lastLogNanos;
     private long terrainNanos;
-    private long fullNanos;
+    private long featuresNanos;
     private int terrainCount;
-    private int fullCount;
+    private int featuresCount;
 
     @SubscribeEvent
     public void onServerStarted(ServerStartedEvent event) {
@@ -69,31 +68,33 @@ public final class VerifyHarness {
             level = server.overworld();
             halt = KeiryoukaConfig.flag("keiryouka.verify.halt", "KEIRYOUKA_VERIFY_HALT", true);
             int range = KeiryoukaConfig.integer("keiryouka.verify.range", "KEIRYOUKA_VERIFY_RANGE", 1500);
-            int terrainPatches = KeiryoukaConfig.integer("keiryouka.verify.terrain.patches", "KEIRYOUKA_VERIFY_TERRAIN_PATCHES", 4);
-            int terrainSize = KeiryoukaConfig.integer("keiryouka.verify.terrain.size", "KEIRYOUKA_VERIFY_TERRAIN_SIZE", 12);
-            int fullPatches = KeiryoukaConfig.integer("keiryouka.verify.full.patches", "KEIRYOUKA_VERIFY_FULL_PATCHES", 2);
-            int fullSize = KeiryoukaConfig.integer("keiryouka.verify.full.size", "KEIRYOUKA_VERIFY_FULL_SIZE", 8);
+            int terrainPatches = KeiryoukaConfig.integer("keiryouka.verify.terrain.patches", "KEIRYOUKA_VERIFY_TERRAIN_PATCHES", 6);
+            int terrainSize = KeiryoukaConfig.integer("keiryouka.verify.terrain.size", "KEIRYOUKA_VERIFY_TERRAIN_SIZE", 16);
+            int featuresPatches = KeiryoukaConfig.integer("keiryouka.verify.features.patches", "KEIRYOUKA_VERIFY_FEATURES_PATCHES", 3);
+            int featuresSize = KeiryoukaConfig.integer("keiryouka.verify.features.size", "KEIRYOUKA_VERIFY_FEATURES_SIZE", 8);
 
             long seed = level.getSeed();
-            targets = VerifyPlan.plan(seed, terrainPatches, terrainSize, fullPatches, fullSize, range);
+            targets = VerifyPlan.plan(seed, terrainPatches, terrainSize, featuresPatches, featuresSize, range);
+            long hashed = targets.stream().filter(VerifyPlan.Target::hashed).count();
 
             Path path = Path.of(KeiryoukaConfig.VERIFY_OUT);
             if (path.getParent() != null) {
                 Files.createDirectories(path.getParent());
             }
             out = Files.newBufferedWriter(path, StandardCharsets.UTF_8);
-            out.write("# keiryouka-verify 1\n");
+            out.write("# keiryouka-verify 2\n");
             out.write("# seed " + seed + "\n");
             out.write("# enabled " + KeiryoukaConfig.ENABLED + "\n");
             out.write("# terrain_patches " + terrainPatches + " size " + terrainSize + "\n");
-            out.write("# full_patches " + fullPatches + " size " + fullSize + "\n");
-            out.write("# targets " + targets.size() + "\n");
+            out.write("# features_patches " + featuresPatches + " size " + featuresSize + "\n");
+            out.write("# requests " + targets.size() + "\n");
+            out.write("# targets " + hashed + "\n");
             out.flush();
 
             startNanos = System.nanoTime();
             lastLogNanos = startNanos;
-            LOGGER.info("[{}] verification started: seed={}, enabled={}, targets={}",
-                    Keiryouka.MOD_ID, seed, KeiryoukaConfig.ENABLED, targets.size());
+            LOGGER.info("[{}] verification started: seed={}, enabled={}, requests={}, hashed={}",
+                    Keiryouka.MOD_ID, seed, KeiryoukaConfig.ENABLED, targets.size(), hashed);
         } catch (Throwable t) {
             fail(t);
         }
@@ -127,7 +128,9 @@ public final class VerifyHarness {
     private void process(VerifyPlan.Target target) throws IOException {
         boolean terrain = target.stage() == VerifyPlan.TERRAIN;
         // 地形は「掘り込みまで」で止める。それより先（地物）は、隣のチャンクの生成を引き起こすので頼まない。
-        ChunkStatus status = terrain ? ChunkStatus.CARVERS : ChunkStatus.FULL;
+        // 地物は、頼んだチャンクの地物だけを作る（隣は掘り込みまでしか進めない）。1つずつ頼み、終わるまで待つので、
+        // 地物を置く順は計画のとおりに決まる。
+        ChunkStatus status = terrain ? ChunkStatus.CARVERS : ChunkStatus.FEATURES;
 
         long begin = System.nanoTime();
         ChunkAccess chunk = level.getChunkSource().getChunk(target.cx(), target.cz(), status, true);
@@ -136,15 +139,17 @@ public final class VerifyHarness {
             throw new IllegalStateException("chunk was not generated: " + target);
         }
 
-        long hash = hash(chunk);
-        out.write(target.stage() + " " + target.cx() + " " + target.cz() + " " + String.format("%016x", hash) + "\n");
+        if (target.hashed()) {
+            long hash = hash(chunk);
+            out.write(target.stage() + " " + target.cx() + " " + target.cz() + " " + String.format("%016x", hash) + "\n");
+        }
 
         if (terrain) {
             terrainNanos += took;
             terrainCount++;
         } else {
-            fullNanos += took;
-            fullCount++;
+            featuresNanos += took;
+            featuresCount++;
         }
     }
 
@@ -168,12 +173,12 @@ public final class VerifyHarness {
         long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
         out.write("# noise_chunks " + Probe.NOISE_CHUNKS.get() + "\n");
         out.write("# terrain_chunks " + terrainCount + " ms " + terrainNanos / 1_000_000L + "\n");
-        out.write("# full_chunks " + fullCount + " ms " + fullNanos / 1_000_000L + "\n");
+        out.write("# features_chunks " + featuresCount + " ms " + featuresNanos / 1_000_000L + "\n");
         out.write("# elapsed_ms " + elapsedMs + "\n");
         out.write("# done\n");
         out.flush();
         out.close();
-        LOGGER.info("[{}] verification finished: {} chunks in {} ms (noise_chunks={})",
+        LOGGER.info("[{}] verification finished: {} requests in {} ms (noise_chunks={})",
                 Keiryouka.MOD_ID, targets.size(), elapsedMs, Probe.NOISE_CHUNKS.get());
         exit(0);
     }

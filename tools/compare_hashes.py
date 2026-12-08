@@ -8,8 +8,8 @@ A と B は最適化を止めた（バニラ処理の）実行を2回、C は最
 
   1. どの実行も最後まで終わっている（"# done" があり、"# error" がない）。
   2. バニラを2回作って、地形（T）の指紋がすべて同じ。違うなら、この検証の土台が成り立たない。
-  3. 最適化ありの指紋が、バニラと同じ。完成（F）は地物の重なりで生成順の影響を受けうるので、
-     バニラ同士で毎回同じだったチャンクだけを比べる。
+  3. 最適化ありの指紋が、バニラと同じ。地物（F）は、ハーネスが生成の順を固定して作るので、
+     バニラ同士でも同じになるはず。もし違うチャンクがあれば、揺れとして知らせ、そのチャンクだけ比較から除く。
   4. 最適化ありの実行で、Mixin が実際に効いている（noise_chunks が 0 でない）。
 
 どれかが崩れたら終了コード 1 を返す。結果は標準出力と、$GITHUB_STEP_SUMMARY があればそこにも書く。
@@ -95,7 +95,7 @@ def main():
         )
     if unstable_full:
         notes.append(
-            "完成(F)でバニラ同士が違ったチャンク: %d / %d（地物の重なりによる揺れ。これらは比較から除く）"
+            "地物(F)でバニラ同士が違ったチャンク: %d / %d（生成順を固定しても揺れている。これらは比較から除く）"
             % (len(unstable_full), count(a, "F"))
         )
 
@@ -104,7 +104,7 @@ def main():
     mismatches = sorted(k for k in compared if a[k] != c[k])
     if mismatches:
         problems.append(
-            "最適化ありがバニラと違う: %d / %d チャンク（地形 %d、完成 %d。例: %s）"
+            "最適化ありがバニラと違う: %d / %d チャンク（地形 %d、地物 %d。例: %s）"
             % (
                 len(mismatches),
                 len(compared),
@@ -120,11 +120,11 @@ def main():
 
     lines = []
     lines.append("seed = %s" % runs["mod"][0].get("seed"))
-    lines.append("比べたチャンク: 地形 %d、完成 %d（全体 %d、うち完成の不安定 %d は除外）"
+    lines.append("比べたチャンク: 地形 %d、地物 %d（全体 %d、うち地物の不安定 %d は除外）"
                  % (count(compared, "T"), count(compared, "F"), len(a), len(unstable_full)))
     for name, (meta, _, _, _) in runs.items():
-        lines.append("%-9s noise_chunks=%s terrain=%s full=%s elapsed_ms=%s enabled=%s"
-                     % (name, meta.get("noise_chunks"), meta.get("terrain_chunks"), meta.get("full_chunks"),
+        lines.append("%-9s noise_chunks=%s terrain=%s features=%s elapsed_ms=%s enabled=%s"
+                     % (name, meta.get("noise_chunks"), meta.get("terrain_chunks"), meta.get("features_chunks"),
                         meta.get("elapsed_ms"), meta.get("enabled")))
     lines.extend("メモ: " + n for n in notes)
     if problems:

@@ -15,15 +15,15 @@ on:
         default: ''
       terrain_patches:
         description: '地形だけ比べるパッチの数'
-        default: '4'
+        default: '6'
       terrain_size:
         description: 'そのパッチの1辺（チャンク）'
-        default: '12'
-      full_patches:
-        description: '完成状態まで作って比べるパッチの数'
-        default: '2'
-      full_size:
-        description: 'そのパッチの1辺（チャンク）'
+        default: '16'
+      features_patches:
+        description: '地物まで作って比べるパッチの数'
+        default: '3'
+      features_size:
+        description: 'そのパッチの内側の1辺（チャンク）。外側に1周ぶん余分に作る'
         default: '8'
 
 permissions:
@@ -40,10 +40,10 @@ jobs:
       matrix:
         seed: ['12345', '-987654321', '20201207']
     env:
-      KEIRYOUKA_VERIFY_TERRAIN_PATCHES: ${{ inputs.terrain_patches || '4' }}
-      KEIRYOUKA_VERIFY_TERRAIN_SIZE: ${{ inputs.terrain_size || '12' }}
-      KEIRYOUKA_VERIFY_FULL_PATCHES: ${{ inputs.full_patches || '2' }}
-      KEIRYOUKA_VERIFY_FULL_SIZE: ${{ inputs.full_size || '8' }}
+      KEIRYOUKA_VERIFY_TERRAIN_PATCHES: ${{ inputs.terrain_patches || '6' }}
+      KEIRYOUKA_VERIFY_TERRAIN_SIZE: ${{ inputs.terrain_size || '16' }}
+      KEIRYOUKA_VERIFY_FEATURES_PATCHES: ${{ inputs.features_patches || '3' }}
+      KEIRYOUKA_VERIFY_FEATURES_SIZE: ${{ inputs.features_size || '8' }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
