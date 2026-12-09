@@ -18,36 +18,58 @@ public final class Probe {
 
     /** チャンク生成の工程。名前は出力ファイルにそのまま書く。 */
     public enum Stage {
-        STRUCTURE_STARTS("structure_starts", true, false),
-        STRUCTURE_REFERENCES("structure_references", true, false),
-        BIOMES("biomes", true, false),
+        STRUCTURE_STARTS("structure_starts", true, false, false),
+        STRUCTURE_REFERENCES("structure_references", true, false, false),
+        BIOMES("biomes", true, false, false),
         /** 地形密度の計算とブロックの配置（NoiseBasedChunkGenerator.doFill 全体）。 */
-        NOISE_FILL("noise_fill", true, false),
+        NOISE_FILL("noise_fill", true, false, false),
         /** doFill のうち、角点（4×8×4 ブロックの格子の頂点）の密度を計算する部分。ノイズの計算の大半はここ。 */
-        NOISE_CORNERS("noise_corners", false, true),
+        NOISE_CORNERS("noise_corners", false, true, false),
         /** doFill のうち、セルを選んで、セル内のブロックごとの値を補間で作る部分。 */
-        NOISE_CELLS("noise_cells", false, true),
-        SURFACE("surface", true, false),
-        CARVERS("carvers", true, false),
-        FEATURES("features", true, false),
+        NOISE_CELLS("noise_cells", false, true, false),
+        /** 地表の高さの見積り（水の計算が使う）。doFill の中・外すべて。 */
+        PRELIM_SURFACE("prelim_surface", false, false, false),
+        /** 同じ見積りのうち、doFill の中で呼ばれたもの。 */
+        PRELIM_IN_FILL("prelim_in_fill", false, true, false),
+        /** 水の計算: 水脈の中心ごとの流体の決定（中心ごとに1回）。 */
+        AQUIFER_FLUID("aquifer_fluid", false, true, false),
+        /** ブロックごとの処理（64回に1回だけ測って、64倍に換算する）。密度が正（地面）のブロック。 */
+        SUBSTANCE_SOLID("substance_solid", false, true, true),
+        /** 同じく、密度が0以下（空気・水・洞窟）のブロックの水の計算。 */
+        SUBSTANCE_OPEN("substance_open", false, true, true),
+        /** ブロックごとの状態の決定（水の計算と鉱脈の判定を含む全体）。 */
+        BLOCK_STATE("block_state", false, true, true),
+        /** セクションへのブロックの書き込み。 */
+        SET_BLOCK("set_block", false, true, true),
+        /** 高さマップの更新。 */
+        HEIGHTMAP("heightmap", false, true, true),
+        SURFACE("surface", true, false, false),
+        CARVERS("carvers", true, false, false),
+        FEATURES("features", true, false, false),
         /** 光の計算（光専用のスレッドで走る）。 */
-        LIGHT("light", true, false);
+        LIGHT("light", true, false, false);
 
         public final String label;
         /** このスレッド CPU 時間も測る（呼び出し回数が少ない工程だけ。細かい工程は壁時計だけ）。 */
         final boolean cpuTimed;
         /** doFill の中で呼ばれたときだけ数える（高さの問い合わせなど、doFill の外の呼び出しを除く）。 */
         final boolean onlyInsideFill;
+        /** 呼び出しが多すぎる工程。{@link #SAMPLE_PERIOD} 回に1回だけ時間を測り、回数と時間をその倍で換算する。 */
+        final boolean sampled;
         final LongAdder calls = new LongAdder();
         final LongAdder wallNanos = new LongAdder();
         final LongAdder cpuNanos = new LongAdder();
 
-        Stage(String label, boolean cpuTimed, boolean onlyInsideFill) {
+        Stage(String label, boolean cpuTimed, boolean onlyInsideFill, boolean sampled) {
             this.label = label;
             this.cpuTimed = cpuTimed;
             this.onlyInsideFill = onlyInsideFill;
+            this.sampled = sampled;
         }
     }
+
+    private static final int SAMPLE_PERIOD = 64;
+    private static final int SAMPLE_MASK = SAMPLE_PERIOD - 1;
 
     private static final Stage[] STAGES = Stage.values();
     private static final ThreadMXBean THREADS = ManagementFactory.getThreadMXBean();
@@ -57,6 +79,7 @@ public final class Probe {
         boolean filling;
         final long[] wallStart = new long[STAGES.length];
         final long[] cpuStart = new long[STAGES.length];
+        final int[] counts = new int[STAGES.length];
     }
 
     private static final ThreadLocal<ThreadState> STATE = ThreadLocal.withInitial(ThreadState::new);
@@ -73,6 +96,10 @@ public final class Probe {
         ThreadState state = STATE.get();
         int i = stage.ordinal();
         if (stage.onlyInsideFill && !state.filling) {
+            state.wallStart[i] = 0L;
+            return;
+        }
+        if (stage.sampled && (++state.counts[i] & SAMPLE_MASK) != 0) {
             state.wallStart[i] = 0L;
             return;
         }
@@ -95,7 +122,13 @@ public final class Probe {
             return;
         }
         state.wallStart[i] = 0L;
-        stage.wallNanos.add(System.nanoTime() - begin);
+        long elapsed = System.nanoTime() - begin;
+        if (stage.sampled) {
+            stage.wallNanos.add(elapsed * SAMPLE_PERIOD);
+            stage.calls.add(SAMPLE_PERIOD);
+            return;
+        }
+        stage.wallNanos.add(elapsed);
         if (stage.cpuTimed) {
             stage.cpuNanos.add(cpuNow() - state.cpuStart[i]);
         }

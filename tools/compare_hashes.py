@@ -66,7 +66,8 @@ def timing_report(runs):
     if not phases:
         return out
     order = ["structure_starts", "structure_references", "biomes", "noise_fill", "noise_corners", "noise_cells",
-             "surface", "carvers", "features", "light"]
+             "prelim_surface", "prelim_in_fill", "aquifer_fluid", "substance_solid", "substance_open", "block_state",
+             "set_block", "heightmap", "surface", "carvers", "features", "light"]
     out.append("工程ごとの時間（呼び出し回数、壁時計の合計 ms、1回あたり ms）。T1=地形の前半（暖機を含む）、T2=地形の後半、F=地物の段階")
     for phase in ("T1", "T2", "F", "ALL"):
         if phase not in phases:
@@ -119,6 +120,17 @@ def timing_report(runs):
                 out.append("  %-9s noise_fill %.2f ms/chunk の内訳: 角点 %.2f ms（%.0f%%）、セル %.2f ms（%.0f%%）、残り（ブロックごとの処理）%.2f ms"
                            % ("", fill, corners, 100.0 * corners / fill, cells, 100.0 * cells / fill,
                               fill - corners - cells))
+                # ブロックごとの処理の細かい内訳（1チャンクあたり。64回に1回だけ測った工程は換算値）
+                detail = []
+                for label, name in (("地表の見積り", "prelim_in_fill"), ("水脈の中心", "aquifer_fluid"),
+                                    ("水の計算（地面）", "substance_solid"), ("水の計算（空気・水・洞窟）", "substance_open"),
+                                    ("状態の決定（全体）", "block_state"), ("ブロックの書き込み", "set_block"),
+                                    ("高さマップ", "heightmap")):
+                    st = stages.get(("T2", name))
+                    if st and st[0]:
+                        detail.append("%s %.0f 回 %.2f ms" % (label, st[0] / fill_st[0], st[1] / fill_st[0]))
+                if detail:
+                    out.append("  %-9s 1チャンクあたり: %s" % ("", "、".join(detail)))
     return out
 
 

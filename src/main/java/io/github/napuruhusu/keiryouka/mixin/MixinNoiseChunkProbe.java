@@ -1,11 +1,13 @@
 package io.github.napuruhusu.keiryouka.mixin;
 
 import io.github.napuruhusu.keiryouka.Probe;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.NoiseChunk;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
  * 何も変えない計測用の Mixin。NoiseChunk が作られた回数と、地形密度の計算の内訳（角点・セル）の時間を測る。
@@ -48,5 +50,29 @@ public abstract class MixinNoiseChunkProbe {
     @Inject(method = "selectCellYZ", at = @At("RETURN"))
     private void keiryouka$cellsEnd(int cellY, int cellZ, CallbackInfo ci) {
         Probe.exit(Probe.Stage.NOISE_CELLS);
+    }
+
+    // 地表の高さの見積り（水の計算が使う）。キャッシュに無かったときだけ走る。
+    @Inject(method = "computePreliminarySurfaceLevel", at = @At("HEAD"))
+    private void keiryouka$prelimBegin(long pos, CallbackInfoReturnable<Integer> cir) {
+        Probe.enter(Probe.Stage.PRELIM_SURFACE);
+        Probe.enter(Probe.Stage.PRELIM_IN_FILL);
+    }
+
+    @Inject(method = "computePreliminarySurfaceLevel", at = @At("RETURN"))
+    private void keiryouka$prelimEnd(long pos, CallbackInfoReturnable<Integer> cir) {
+        Probe.exit(Probe.Stage.PRELIM_IN_FILL);
+        Probe.exit(Probe.Stage.PRELIM_SURFACE);
+    }
+
+    // ブロックごとの状態の決定（水の計算と鉱脈の判定を含む全体）。
+    @Inject(method = "getInterpolatedState", at = @At("HEAD"))
+    private void keiryouka$stateBegin(CallbackInfoReturnable<BlockState> cir) {
+        Probe.enter(Probe.Stage.BLOCK_STATE);
+    }
+
+    @Inject(method = "getInterpolatedState", at = @At("RETURN"))
+    private void keiryouka$stateEnd(CallbackInfoReturnable<BlockState> cir) {
+        Probe.exit(Probe.Stage.BLOCK_STATE);
     }
 }
