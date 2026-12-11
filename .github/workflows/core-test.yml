@@ -1,0 +1,32 @@
+name: core-test
+
+# Minecraft に依存しない部分（密度の式の上下限評価）を、javac と java だけで素早くテストする。
+# 「区間が本当の値を必ず含む」ことがこの MOD の出力の正しさの土台なので、push のたびに回す。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Compile and run
+        run: |
+          mkdir -p out
+          javac --release 17 -d out \
+            src/main/java/io/github/napuruhusu/keiryouka/core/*.java \
+            src/test/java/io/github/napuruhusu/keiryouka/core/*.java
+          java -cp out io.github.napuruhusu.keiryouka.core.DensityProgramTest
