@@ -30,3 +30,4 @@ jobs:
             src/main/java/io/github/napuruhusu/keiryouka/core/*.java \
             src/test/java/io/github/napuruhusu/keiryouka/core/*.java
           java -cp out io.github.napuruhusu.keiryouka.core.DensityProgramTest
+          java -cp out io.github.napuruhusu.keiryouka.core.CellClassifierTest

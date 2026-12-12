@@ -11,6 +11,8 @@ A と B は最適化を止めた（バニラ処理の）実行を2回、C は最
      （地物は隣のチャンクにはみ出すので、ハーネスが生成の順を固定して作る。詳しくは VerifyPlan）
   3. 最適化ありの指紋が、バニラと同じ。
   4. 最適化ありの実行で、Mixin が実際に効いている（noise_chunks が 0 でない）。
+  5. 最適化ありの実行で、高速版の充填が実際に使われている（chunks_fast が 0 でない）。
+  6. （--paranoid を渡したとき）自己点検つきの実行で、空気・地面と判定したセルが、バニラの計算結果と1ブロックも食い違わない。
 
 どれかが崩れたら終了コード 1 を返す。結果は標準出力と、$GITHUB_STEP_SUMMARY があればそこにも書く。
 """
@@ -36,6 +38,8 @@ def load(path):
                     done = True
                 elif key == "error":
                     errors.append(value)
+                elif key in ("fast_fallback", "paranoid_detail"):
+                    meta.setdefault("_" + key, []).append(value)
                 elif key == "stage":
                     # 例: "T2 noise_fill calls 256 wall_ms 1234.5 cpu_ms 1200.0"
                     t = value.split()
@@ -67,7 +71,7 @@ def timing_report(runs):
         return out
     order = ["structure_starts", "structure_references", "biomes", "noise_fill", "noise_corners", "noise_cells",
              "prelim_surface", "prelim_in_fill", "aquifer_fluid", "substance_solid", "substance_open", "block_state",
-             "set_block", "heightmap", "surface", "carvers", "features", "light"]
+             "set_block", "heightmap", "fast_classify", "fast_airfloor", "fast_solid", "surface", "carvers", "features", "light"]
     out.append("工程ごとの時間（呼び出し回数、壁時計の合計 ms、1回あたり ms）。T1=地形の前半（暖機を含む）、T2=地形の後半、F=地物の段階")
     for phase in ("T1", "T2", "F", "ALL"):
         if phase not in phases:
@@ -125,13 +129,35 @@ def timing_report(runs):
                 for label, name in (("地表の見積り", "prelim_in_fill"), ("水脈の中心", "aquifer_fluid"),
                                     ("水の計算（地面）", "substance_solid"), ("水の計算（空気・水・洞窟）", "substance_open"),
                                     ("状態の決定（全体）", "block_state"), ("ブロックの書き込み", "set_block"),
-                                    ("高さマップ", "heightmap")):
+                                    ("高さマップ", "heightmap"), ("高速版: セルの分類", "fast_classify"),
+                                    ("高速版: 空気の高さ", "fast_airfloor"), ("高速版: 地面セルの書き込み", "fast_solid")):
                     st = stages.get(("T2", name))
                     if st and st[0]:
                         detail.append("%s %.0f 回 %.2f ms" % (label, st[0] / fill_st[0], st[1] / fill_st[0]))
                 if detail:
                     out.append("  %-9s 1チャンクあたり: %s" % ("", "、".join(detail)))
     return out
+
+
+def _ints(text, names):
+    """「name N name N ...」の並びから、数を取り出す。"""
+    t = text.split()
+    result = {n: 0 for n in names}
+    for i in range(len(t) - 1):
+        if t[i] in result:
+            try:
+                result[t[i]] = int(t[i + 1])
+            except ValueError:
+                pass
+    return result
+
+
+def parse_fast(meta):
+    return _ints(meta.get("fast", ""), ["chunks_fast", "chunks_vanilla", "cells_air", "cells_solid", "cells_mixed", "cells_air_denied"])
+
+
+def parse_paranoid(meta):
+    return _ints(meta.get("paranoid", ""), ["cells", "mismatches"])
 
 
 def count(keys, stage):
@@ -147,6 +173,7 @@ def main():
     parser.add_argument("--vanilla-a", required=True)
     parser.add_argument("--vanilla-b", required=True)
     parser.add_argument("--mod", required=True)
+    parser.add_argument("--paranoid", help="自己点検つきで最適化ありを動かした実行（任意）")
     args = parser.parse_args()
 
     runs = {
@@ -154,6 +181,7 @@ def main():
         "vanilla-b": load(args.vanilla_b),
         "mod": load(args.mod),
     }
+    paranoid_run = load(args.paranoid) if args.paranoid else None
     problems = []
     notes = []
 
@@ -209,6 +237,33 @@ def main():
     if noise <= 0:
         problems.append("最適化ありの実行で NoiseChunk が1つも数えられていない（Mixin が効いていない）")
 
+    fast = parse_fast(runs["mod"][0])
+    if fast["chunks_fast"] <= 0:
+        problems.append("最適化ありの実行で、高速版の充填が1チャンクも使われていない（理由: %s）"
+                        % (", ".join(runs["mod"][0].get("_fast_fallback", [])) or "不明"))
+    if fast["chunks_fast"] > 0 and fast["cells_air"] + fast["cells_solid"] == 0:
+        problems.append("高速版は動いたが、空気・地面のセルを1つも見つけていない（判定が働いていない）")
+
+    if paranoid_run is not None:
+        pmeta, phashes, pdone, perrors, _ = paranoid_run
+        if perrors:
+            problems.append("paranoid: ハーネスがエラーで止まった: %s" % perrors[0])
+        if not pdone:
+            problems.append("paranoid: 最後まで終わっていない（# done がない）")
+        if str(pmeta.get("fastfill", "")) != "true paranoid true":
+            problems.append("paranoid: 自己点検が有効になっていない（%s）" % pmeta.get("fastfill"))
+        pfast = parse_fast(pmeta)
+        pp = parse_paranoid(pmeta)
+        if pp["cells"] <= 0:
+            problems.append("paranoid: 自己点検したセルが 0（点検が働いていない）")
+        if pp["mismatches"] > 0:
+            problems.append("paranoid: 空気・地面の判定がバニラの計算と食い違った: %d ブロック（%d セルを点検）。例: %s"
+                            % (pp["mismatches"], pp["cells"], " / ".join(pmeta.get("_paranoid_detail", [])[:3])))
+        pset = {k for k in phashes if k not in unstable_set}
+        pbad = sorted(k for k in pset if k in a and a[k] != phashes[k])
+        if pbad:
+            problems.append("paranoid: 出力がバニラと違う: %d チャンク（例: %s）" % (len(pbad), first(pbad)))
+
     lines = []
     lines.append("seed = %s" % runs["mod"][0].get("seed"))
     lines.append("比べたチャンク: 地形 %d、地物 %d（全体 %d、うち地物の不安定 %d は除外）"
@@ -217,6 +272,21 @@ def main():
         lines.append("%-9s noise_chunks=%s terrain=%s features=%s elapsed_ms=%s enabled=%s"
                      % (name, meta.get("noise_chunks"), meta.get("terrain_chunks"), meta.get("features_chunks"),
                         meta.get("elapsed_ms"), meta.get("enabled")))
+    lines.append("高速版: 使ったチャンク %d、バニラに任せたチャンク %d。セル: 空気 %d、地面 %d、どちらとも言えない %d"
+                 "（空気だが高さの証明が足りず見送り %d）"
+                 % (fast["chunks_fast"], fast["chunks_vanilla"], fast["cells_air"], fast["cells_solid"], fast["cells_mixed"],
+                    fast["cells_air_denied"]))
+    total_cells = fast["cells_air"] + fast["cells_solid"] + fast["cells_mixed"]
+    if total_cells:
+        lines.append("  セルの内訳: 空気 %.1f%%、地面 %.1f%%、混在 %.1f%%（飛ばせたセル %.1f%%）"
+                     % (100.0 * fast["cells_air"] / total_cells, 100.0 * fast["cells_solid"] / total_cells,
+                        100.0 * fast["cells_mixed"] / total_cells,
+                        100.0 * (fast["cells_air"] + fast["cells_solid"]) / total_cells))
+    for reason in runs["mod"][0].get("_fast_fallback", []):
+        lines.append("  バニラに任せた理由: " + reason)
+    if paranoid_run is not None:
+        pp = parse_paranoid(paranoid_run[0])
+        lines.append("自己点検: %d セルをバニラの計算と照合、食い違い %d ブロック" % (pp["cells"], pp["mismatches"]))
     lines.extend("メモ: " + n for n in notes)
     lines.extend(timing_report(runs))
     if problems:

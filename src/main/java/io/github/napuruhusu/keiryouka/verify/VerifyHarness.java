@@ -92,6 +92,7 @@ public final class VerifyHarness {
             out.write("# keiryouka-verify 3\n");
             out.write("# seed " + seed + "\n");
             out.write("# enabled " + KeiryoukaConfig.ENABLED + "\n");
+            out.write("# fastfill " + KeiryoukaConfig.FAST_FILL + " paranoid " + KeiryoukaConfig.PARANOID + "\n");
             out.write("# terrain_patches " + terrainPatches + " size " + terrainSize + "\n");
             out.write("# features_patches " + featuresPatches + " size " + featuresSize + "\n");
             out.write("# requests " + targets.size() + "\n");
@@ -194,6 +195,9 @@ public final class VerifyHarness {
         out.write("# features_chunks " + featuresCount + " ms " + featuresNanos / 1_000_000L + "\n");
         out.write("# elapsed_ms " + elapsedMs + "\n");
         writeStages();
+        for (String line : io.github.napuruhusu.keiryouka.fast.FastStats.describe()) {
+            out.write(line + "\n");
+        }
         out.write("# done\n");
         out.flush();
         out.close();

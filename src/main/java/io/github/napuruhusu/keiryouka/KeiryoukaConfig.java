@@ -17,6 +17,12 @@ public final class KeiryoukaConfig {
     /** false なら、最適化はすべてバニラ処理に戻る。 */
     public static final boolean ENABLED = flag("keiryouka.enabled", "KEIRYOUKA_ENABLED", true);
 
+    /** false なら、チャンク充填の高速化（空気・地面のセルを飛ばす）だけを止める。ほかの処理には関係しない。 */
+    public static final boolean FAST_FILL = flag("keiryouka.fastfill", "KEIRYOUKA_FASTFILL", true);
+
+    /** true なら、空気・地面と判定したセルもバニラの処理で確かめ、食い違いを数える（検証用。遅い）。出力はバニラのまま。 */
+    public static final boolean PARANOID = flag("keiryouka.paranoid", "KEIRYOUKA_PARANOID", false);
+
     /** 検証ハーネスの出力先。null ならハーネスは動かない。 */
     public static final String VERIFY_OUT = text("keiryouka.verify.out", "KEIRYOUKA_VERIFY_OUT", null);
 

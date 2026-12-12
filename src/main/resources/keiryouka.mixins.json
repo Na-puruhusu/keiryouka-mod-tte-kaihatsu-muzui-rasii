@@ -5,13 +5,19 @@
   "compatibilityLevel": "JAVA_17",
   "refmap": "keiryouka.refmap.json",
   "mixins": [
+    "BeardifierAccess",
     "MixinAquiferProbe",
     "MixinChunkGeneratorProbe",
     "MixinHeightmapProbe",
     "MixinLevelChunkSectionProbe",
     "MixinLevelLightEngineProbe",
+    "MixinNoiseBasedChunkGeneratorFill",
     "MixinNoiseBasedChunkGeneratorProbe",
-    "MixinNoiseChunkProbe"
+    "MixinNoiseChunkProbe",
+    "MixinNoiseChunkRoots",
+    "NoiseBasedChunkGeneratorInvoker",
+    "NoiseChunkAccess",
+    "NoiseInterpolatorAccess"
   ],
   "injectors": {
     "defaultRequire": 1

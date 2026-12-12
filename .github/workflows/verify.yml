@@ -3,6 +3,7 @@ name: verify
 # build が成功したあと、できた jar を本物の Forge 専用サーバー（製品版と同じ構成）に入れて動かし、
 #   1. MOD が読み込まれ、Mixin が効くこと
 #   2. バニラ処理で作った地形と、最適化ありで作った地形が、ブロック単位で一致すること
+#   3. 空気・地面と判定したセルが、バニラの計算結果と食い違わないこと（自己点検つきの実行）
 # を確かめる。バニラ側は2回作って、バニラ同士が一致する（検証の土台が成り立つ）ことも見る。
 on:
   workflow_run:
@@ -85,31 +86,40 @@ jobs:
           gh run download "$run_id" --name keiryouka-jar --dir jar
           ls -l jar
 
-      - name: Run 1/3 - vanilla processing (optimizations off)
+      - name: Run 1/4 - vanilla processing (optimizations off)
         env:
           SEED: ${{ matrix.seed }}
         run: |
           BASE_DIR=forge-base RUN_DIR=forge-run MOD_JAR="$(ls jar/*.jar | head -n 1)" \
           ENABLED=false OUT=out/vanilla-a.txt tools/run_server.sh
 
-      - name: Run 2/3 - vanilla processing again
+      - name: Run 2/4 - vanilla processing again
         env:
           SEED: ${{ matrix.seed }}
         run: |
           BASE_DIR=forge-base RUN_DIR=forge-run MOD_JAR="$(ls jar/*.jar | head -n 1)" \
           ENABLED=false OUT=out/vanilla-b.txt tools/run_server.sh
 
-      - name: Run 3/3 - with the optimizations
+      - name: Run 3/4 - with the optimizations
         env:
           SEED: ${{ matrix.seed }}
         run: |
           BASE_DIR=forge-base RUN_DIR=forge-run MOD_JAR="$(ls jar/*.jar | head -n 1)" \
           ENABLED=true OUT=out/mod.txt tools/run_server.sh
 
+      # 空気・地面と判定したセルを、バニラの計算でも確かめながら動かす（遅い）。判定の食い違いが1ブロックでもあれば失敗にする。
+      - name: Run 4/4 - optimizations with the self-check against vanilla
+        env:
+          SEED: ${{ matrix.seed }}
+          KEIRYOUKA_PARANOID: 'true'
+        run: |
+          BASE_DIR=forge-base RUN_DIR=forge-run MOD_JAR="$(ls jar/*.jar | head -n 1)" \
+          ENABLED=true OUT=out/paranoid.txt tools/run_server.sh
+
       - name: Compare
         run: |
           python3 tools/compare_hashes.py \
-            --vanilla-a out/vanilla-a.txt --vanilla-b out/vanilla-b.txt --mod out/mod.txt
+            --vanilla-a out/vanilla-a.txt --vanilla-b out/vanilla-b.txt --mod out/mod.txt --paranoid out/paranoid.txt
 
       - name: Save the results
         if: always()

@@ -43,6 +43,12 @@ public final class Probe {
         SET_BLOCK("set_block", false, true, true),
         /** 高さマップの更新。 */
         HEIGHTMAP("heightmap", false, true, true),
+        /** 高速化: セルの角点の範囲を集めて、空気・地面・どちらとも言えないに分類する。 */
+        FAST_CLASSIFY("fast_classify", false, true, false),
+        /** 高速化: 「空気と言い切れる高さ」を求める（周辺の地表の見積りを集める）。 */
+        FAST_AIRFLOOR("fast_airfloor", false, true, false),
+        /** 高速化: 地面だけのセルへのブロックの書き込み。 */
+        FAST_SOLID("fast_solid", false, true, false),
         SURFACE("surface", true, false, false),
         CARVERS("carvers", true, false, false),
         FEATURES("features", true, false, false),
