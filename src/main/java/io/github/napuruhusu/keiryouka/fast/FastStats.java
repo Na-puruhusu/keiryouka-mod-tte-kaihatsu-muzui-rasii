@@ -21,6 +21,15 @@ public final class FastStats {
     public static final LongAdder PARANOID_CELLS = new LongAdder();
     public static final LongAdder PARANOID_MISMATCH = new LongAdder();
 
+    /** 地表の高速化を使ったチャンク。 */
+    public static final LongAdder SURFACE_CHUNKS = new LongAdder();
+    /** 地表の処理で、ブロックを1つずつ見た回数と、そのうち飛ばした回数（列の切り替えのときにまとめて足すので、最後の1列ぶんは入らない）。 */
+    public static final LongAdder SURFACE_Y_VISITED = new LongAdder();
+    public static final LongAdder SURFACE_Y_SKIPPED = new LongAdder();
+    /** 自己点検（PARANOID）で、飛ばせると判定したブロックをバニラのルールで評価して照らした数と、食い違った数。 */
+    public static final LongAdder SURFACE_VERIFIED = new LongAdder();
+    public static final LongAdder SURFACE_MISMATCH = new LongAdder();
+
     private static final Map<String, LongAdder> FALLBACKS = new ConcurrentHashMap<>();
     private static final ConcurrentLinkedQueue<String> DETAILS = new ConcurrentLinkedQueue<>();
     private static final int MAX_DETAILS = 20;
@@ -48,6 +57,9 @@ public final class FastStats {
                 + " cells_air_denied " + CELLS_AIR_DENIED.sum());
         lines.add("# paranoid " + (io.github.napuruhusu.keiryouka.KeiryoukaConfig.PARANOID ? "on" : "off")
                 + " cells " + PARANOID_CELLS.sum() + " mismatches " + PARANOID_MISMATCH.sum());
+        lines.add("# surface chunks_fast " + SURFACE_CHUNKS.sum() + " y_visited " + SURFACE_Y_VISITED.sum()
+                + " y_skipped " + SURFACE_Y_SKIPPED.sum() + " verified " + SURFACE_VERIFIED.sum()
+                + " mismatches " + SURFACE_MISMATCH.sum());
         for (Map.Entry<String, LongAdder> e : new TreeMap<>(FALLBACKS).entrySet()) {
             lines.add("# fast_fallback " + e.getKey().replace('\n', ' ') + " " + e.getValue().sum());
         }

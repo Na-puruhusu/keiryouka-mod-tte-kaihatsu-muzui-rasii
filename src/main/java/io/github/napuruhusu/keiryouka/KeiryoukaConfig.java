@@ -20,7 +20,10 @@ public final class KeiryoukaConfig {
     /** false なら、チャンク充填の高速化（空気・地面のセルを飛ばす）だけを止める。ほかの処理には関係しない。 */
     public static final boolean FAST_FILL = flag("keiryouka.fastfill", "KEIRYOUKA_FASTFILL", true);
 
-    /** true なら、空気・地面と判定したセルもバニラの処理で確かめ、食い違いを数える（検証用。遅い）。出力はバニラのまま。 */
+    /** false なら、地表の処理の高速化（地表より深く、高さだけで結果が決まるブロックを飛ばす）だけを止める。 */
+    public static final boolean FAST_SURFACE = flag("keiryouka.fastsurface", "KEIRYOUKA_FASTSURFACE", true);
+
+    /** true なら、空気・地面と判定したセルもバニラの処理で確かめ、食い違いを数える（検証用。遅い）。地表の飛ばしも同様に確かめる。出力はバニラのまま。 */
     public static final boolean PARANOID = flag("keiryouka.paranoid", "KEIRYOUKA_PARANOID", false);
 
     /** 検証ハーネスの出力先。null ならハーネスは動かない。 */

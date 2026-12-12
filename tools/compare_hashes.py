@@ -13,6 +13,8 @@ A と B は最適化を止めた（バニラ処理の）実行を2回、C は最
   4. 最適化ありの実行で、Mixin が実際に効いている（noise_chunks が 0 でない）。
   5. 最適化ありの実行で、高速版の充填が実際に使われている（chunks_fast が 0 でない）。
   6. （--paranoid を渡したとき）自己点検つきの実行で、空気・地面と判定したセルが、バニラの計算結果と1ブロックも食い違わない。
+     地表の「深い所を飛ばす」判定も、バニラのルールを評価した結果と1ブロックも食い違わない。
+  7. 最適化ありの実行で、地表の高速化が実際に使われ、飛ばしたブロックがある。
 
 どれかが崩れたら終了コード 1 を返す。結果は標準出力と、$GITHUB_STEP_SUMMARY があればそこにも書く。
 """
@@ -160,6 +162,10 @@ def parse_paranoid(meta):
     return _ints(meta.get("paranoid", ""), ["cells", "mismatches"])
 
 
+def parse_surface(meta):
+    return _ints(meta.get("surface", ""), ["chunks_fast", "y_visited", "y_skipped", "verified", "mismatches"])
+
+
 def count(keys, stage):
     return sum(1 for k in keys if k[0] == stage)
 
@@ -244,6 +250,14 @@ def main():
     if fast["chunks_fast"] > 0 and fast["cells_air"] + fast["cells_solid"] == 0:
         problems.append("高速版は動いたが、空気・地面のセルを1つも見つけていない（判定が働いていない）")
 
+    surface = parse_surface(runs["mod"][0])
+    if str(runs["mod"][0].get("fastsurface", "true")) == "true":
+        if surface["chunks_fast"] <= 0:
+            problems.append("最適化ありの実行で、地表の高速化が1チャンクも使われていない（理由: %s）"
+                            % (", ".join(v for v in runs["mod"][0].get("_fast_fallback", []) if v.startswith("surface_")) or "不明"))
+        elif surface["y_skipped"] <= 0:
+            problems.append("地表の高速化は動いたが、飛ばしたブロックが1つもない（判定が働いていない）")
+
     if paranoid_run is not None:
         pmeta, phashes, pdone, perrors, _ = paranoid_run
         if perrors:
@@ -259,6 +273,13 @@ def main():
         if pp["mismatches"] > 0:
             problems.append("paranoid: 空気・地面の判定がバニラの計算と食い違った: %d ブロック（%d セルを点検）。例: %s"
                             % (pp["mismatches"], pp["cells"], " / ".join(pmeta.get("_paranoid_detail", [])[:3])))
+        psurf = parse_surface(pmeta)
+        if str(pmeta.get("fastsurface", "true")) == "true":
+            if psurf["verified"] <= 0:
+                problems.append("paranoid: 地表の飛ばしを点検したブロックが 0（点検が働いていない）")
+            if psurf["mismatches"] > 0:
+                problems.append("paranoid: 地表の飛ばしがバニラのルールの結果と食い違った: %d ブロック（%d を点検）。例: %s"
+                                % (psurf["mismatches"], psurf["verified"], " / ".join(pmeta.get("_paranoid_detail", [])[:3])))
         pset = {k for k in phashes if k not in unstable_set}
         pbad = sorted(k for k in pset if k in a and a[k] != phashes[k])
         if pbad:
@@ -284,9 +305,15 @@ def main():
                         100.0 * (fast["cells_air"] + fast["cells_solid"]) / total_cells))
     for reason in runs["mod"][0].get("_fast_fallback", []):
         lines.append("  バニラに任せた理由: " + reason)
+    if surface["y_visited"]:
+        lines.append("地表の高速化: 使ったチャンク %d。ブロックを見た %d 回のうち、飛ばせたのは %d 回（%.1f%%）"
+                     % (surface["chunks_fast"], surface["y_visited"], surface["y_skipped"],
+                        100.0 * surface["y_skipped"] / surface["y_visited"]))
     if paranoid_run is not None:
         pp = parse_paranoid(paranoid_run[0])
         lines.append("自己点検: %d セルをバニラの計算と照合、食い違い %d ブロック" % (pp["cells"], pp["mismatches"]))
+        ps = parse_surface(paranoid_run[0])
+        lines.append("自己点検（地表）: %d ブロックをバニラのルールと照合、食い違い %d" % (ps["verified"], ps["mismatches"]))
     interp = runs["mod"][0].get("_interp", [])
     if interp:
         rows = []

@@ -1,6 +1,6 @@
 name: core-test
 
-# Minecraft に依存しない部分（密度の式の上下限評価）を、javac と java だけで素早くテストする。
+# Minecraft に依存しない部分（密度の式の上下限評価、地表ルールの高さだけで決まる部分の判定）を、javac と java だけで素早くテストする。
 # 「区間が本当の値を必ず含む」ことがこの MOD の出力の正しさの土台なので、push のたびに回す。
 on:
   push:
@@ -31,3 +31,4 @@ jobs:
             src/test/java/io/github/napuruhusu/keiryouka/core/*.java
           java -cp out io.github.napuruhusu.keiryouka.core.DensityProgramTest
           java -cp out io.github.napuruhusu.keiryouka.core.CellClassifierTest
+          java -cp out io.github.napuruhusu.keiryouka.core.SurfaceDeepTableTest

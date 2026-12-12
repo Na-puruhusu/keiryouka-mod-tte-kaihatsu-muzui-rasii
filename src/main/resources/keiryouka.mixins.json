@@ -16,6 +16,8 @@
     "MixinNoiseChunkProbe",
     "MixinNoiseChunkRoots",
     "MixinNoiseInterpolatorProbe",
+    "MixinSurfaceContext",
+    "MixinSurfaceSystemBuild",
     "NoiseBasedChunkGeneratorInvoker",
     "NoiseChunkAccess",
     "NoiseInterpolatorAccess"

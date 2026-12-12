@@ -93,6 +93,7 @@ public final class VerifyHarness {
             out.write("# seed " + seed + "\n");
             out.write("# enabled " + KeiryoukaConfig.ENABLED + "\n");
             out.write("# fastfill " + KeiryoukaConfig.FAST_FILL + " paranoid " + KeiryoukaConfig.PARANOID + "\n");
+            out.write("# fastsurface " + KeiryoukaConfig.FAST_SURFACE + "\n");
             out.write("# terrain_patches " + terrainPatches + " size " + terrainSize + "\n");
             out.write("# features_patches " + featuresPatches + " size " + featuresSize + "\n");
             out.write("# requests " + targets.size() + "\n");
