@@ -38,7 +38,7 @@ def load(path):
                     done = True
                 elif key == "error":
                     errors.append(value)
-                elif key in ("fast_fallback", "paranoid_detail"):
+                elif key in ("fast_fallback", "paranoid_detail", "interp"):
                     meta.setdefault("_" + key, []).append(value)
                 elif key == "stage":
                     # 例: "T2 noise_fill calls 256 wall_ms 1234.5 cpu_ms 1200.0"
@@ -69,7 +69,7 @@ def timing_report(runs):
                 phases.append(phase)
     if not phases:
         return out
-    order = ["structure_starts", "structure_references", "biomes", "noise_fill", "noise_corners", "noise_cells",
+    order = ["noise_chunk_init", "structure_starts", "structure_references", "biomes", "noise_fill", "noise_corners", "noise_cells",
              "prelim_surface", "prelim_in_fill", "aquifer_fluid", "substance_solid", "substance_open", "block_state",
              "set_block", "heightmap", "fast_classify", "fast_airfloor", "fast_solid", "surface", "carvers", "features", "light"]
     out.append("工程ごとの時間（呼び出し回数、壁時計の合計 ms、1回あたり ms）。T1=地形の前半（暖機を含む）、T2=地形の後半、F=地物の段階")
@@ -287,6 +287,17 @@ def main():
     if paranoid_run is not None:
         pp = parse_paranoid(paranoid_run[0])
         lines.append("自己点検: %d セルをバニラの計算と照合、食い違い %d ブロック" % (pp["cells"], pp["mismatches"]))
+    interp = runs["mod"][0].get("_interp", [])
+    if interp:
+        rows = []
+        for v in interp:
+            t = v.split()
+            if len(t) == 5 and t[1] == "calls" and t[3] == "wall_ms":
+                rows.append((float(t[4]), t[0], int(t[2])))
+        total = sum(r[0] for r in rows)
+        lines.append("補間器ごとの角点の計算時間（全期間の合計。名前は式の種類と宣言上の範囲）")
+        for wall, key, calls in sorted(rows, reverse=True):
+            lines.append("  %-60s %6d 回 %8.0f ms（%4.1f%%）" % (key, calls, wall, 100.0 * wall / total if total else 0.0))
     lines.extend("メモ: " + n for n in notes)
     lines.extend(timing_report(runs))
     if problems:

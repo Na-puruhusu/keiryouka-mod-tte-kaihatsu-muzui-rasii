@@ -195,6 +195,7 @@ public final class VerifyHarness {
         out.write("# features_chunks " + featuresCount + " ms " + featuresNanos / 1_000_000L + "\n");
         out.write("# elapsed_ms " + elapsedMs + "\n");
         writeStages();
+        out.write(Probe.describeInterpolators());
         for (String line : io.github.napuruhusu.keiryouka.fast.FastStats.describe()) {
             out.write(line + "\n");
         }

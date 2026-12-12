@@ -336,6 +336,9 @@ public final class FastFill {
         private final BlockPos.MutableBlockPos scratch = new BlockPos.MutableBlockPos();
         private int sectionIndex = Integer.MIN_VALUE;
         private LevelChunkSection section;
+        /** 高さマップの「最初の空き」の控え（列ごと）。更新を呼ぶ前に、呼んでも変わらないと分かる場合を飛ばすために使う。 */
+        private final int[] oceanTop = new int[256];
+        private final int[] surfaceTop = new int[256];
 
         Writer(Plan plan, ChunkAccess chunk, Heightmap oceanFloor, Heightmap surface, int minCellY) {
             this.plan = plan;
@@ -347,6 +350,27 @@ public final class FastFill {
             this.minX = chunk.getPos().getMinBlockX();
             this.minZ = chunk.getPos().getMinBlockZ();
             this.debugVoid = SharedConstants.debugVoidTerrain(chunk.getPos());
+            for (int x = 0; x < 16; x++) {
+                for (int z = 0; z < 16; z++) {
+                    oceanTop[z * 16 + x] = oceanFloor.getFirstAvailable(x, z);
+                    surfaceTop[z * 16 + x] = surface.getFirstAvailable(x, z);
+                }
+            }
+        }
+
+        /**
+         * 2つの高さマップの更新（バニラは、書いたブロックごとに必ず呼ぶ）。
+         * 高さマップの更新は、y が「最初の空き - 2」以下なら何もせず false を返す。その場合の呼び出しは省く。
+         * 控えは、高さマップを変えた（true が返った）ときだけ読み直す。この充填の間、高さマップを変えるのはここだけ。
+         */
+        private void updateHeightmaps(int localX, int y, int localZ, BlockState state) {
+            int column = localZ * 16 + localX;
+            if (y > oceanTop[column] - 2 && oceanFloor.update(localX, y, localZ, state)) {
+                oceanTop[column] = oceanFloor.getFirstAvailable(localX, localZ);
+            }
+            if (y > surfaceTop[column] - 2 && surface.update(localX, y, localZ, state)) {
+                surfaceTop[column] = surface.getFirstAvailable(localX, localZ);
+            }
         }
 
         private LevelChunkSection sectionAt(int y) {
@@ -377,8 +401,7 @@ public final class FastFill {
                         int z = minZ + cellZ * cw + lz;
                         int localZ = z & 15;
                         s.setBlockState(localX, localY, localZ, state, false);
-                        oceanFloor.update(localX, y, localZ, state);
-                        surface.update(localX, y, localZ, state);
+                        updateHeightmaps(localX, y, localZ, state);
                     }
                 }
             }
@@ -423,8 +446,7 @@ public final class FastFill {
                         }
                         if (state != AIR && !debugVoid) {
                             s.setBlockState(localX, localY, localZ, state, false);
-                            oceanFloor.update(localX, y, localZ, state);
-                            surface.update(localX, y, localZ, state);
+                            updateHeightmaps(localX, y, localZ, state);
                             if (plan.aquifer.shouldScheduleFluidUpdate() && !state.getFluidState().isEmpty()) {
                                 scratch.set(x, y, z);
                                 chunk.markPosForPostprocessing(scratch);

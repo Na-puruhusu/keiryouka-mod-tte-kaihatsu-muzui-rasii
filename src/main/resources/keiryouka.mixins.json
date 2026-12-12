@@ -15,6 +15,7 @@
     "MixinNoiseBasedChunkGeneratorProbe",
     "MixinNoiseChunkProbe",
     "MixinNoiseChunkRoots",
+    "MixinNoiseInterpolatorProbe",
     "NoiseBasedChunkGeneratorInvoker",
     "NoiseChunkAccess",
     "NoiseInterpolatorAccess"

@@ -2,6 +2,9 @@ package io.github.napuruhusu.keiryouka;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 
@@ -18,6 +21,8 @@ public final class Probe {
 
     /** チャンク生成の工程。名前は出力ファイルにそのまま書く。 */
     public enum Stage {
+        /** NoiseChunk の作成（ルーターを包み直す処理を含む）。バイオームの工程の中で最初に走る。 */
+        NOISE_CHUNK_INIT("noise_chunk_init", true, false, false),
         STRUCTURE_STARTS("structure_starts", true, false, false),
         STRUCTURE_REFERENCES("structure_references", true, false, false),
         BIOMES("biomes", true, false, false),
@@ -165,6 +170,41 @@ public final class Probe {
                     .append(" calls ").append(calls)
                     .append(String.format(java.util.Locale.ROOT, " wall_ms %.1f", wallMs))
                     .append(" cpu_ms ").append(cpu).append('\n');
+        }
+        return sb.toString();
+    }
+
+    // ---- 補間器ごとの角点の計算時間（どの補間器が重いかを見るための計測） ----
+
+    private static final Map<String, LongAdder[]> INTERPOLATORS = new ConcurrentHashMap<>();
+    private static final ThreadLocal<long[]> INTERPOLATOR_START = ThreadLocal.withInitial(() -> new long[1]);
+
+    /** 角点の計算（NOISE_CORNERS）の最中の、補間器 1 本ぶんの充填の開始。 */
+    public static void interpolatorBegin() {
+        ThreadState state = STATE.get();
+        INTERPOLATOR_START.get()[0] = state.wallStart[Stage.NOISE_CORNERS.ordinal()] != 0L ? System.nanoTime() : 0L;
+    }
+
+    /** 同じく終わり。{@code key} は補間器の中身を見分ける名前（種類と宣言上の範囲）。 */
+    public static void interpolatorEnd(Object wrapped, double min, double max) {
+        long[] start = INTERPOLATOR_START.get();
+        if (start[0] == 0L) {
+            return;
+        }
+        long elapsed = System.nanoTime() - start[0];
+        start[0] = 0L;
+        String key = wrapped.getClass().getSimpleName() + String.format(java.util.Locale.ROOT, "[%.3f..%.3f]", min, max);
+        LongAdder[] counters = INTERPOLATORS.computeIfAbsent(key, k -> new LongAdder[] {new LongAdder(), new LongAdder()});
+        counters[0].increment();
+        counters[1].add(elapsed);
+    }
+
+    /** 補間器ごとの集計（全期間の合計）を、出力ファイルの行にする。 */
+    public static String describeInterpolators() {
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, LongAdder[]> e : new TreeMap<>(INTERPOLATORS).entrySet()) {
+            sb.append("# interp ").append(e.getKey().replace(' ', '_')).append(" calls ").append(e.getValue()[0].sum())
+                    .append(String.format(java.util.Locale.ROOT, " wall_ms %.1f", e.getValue()[1].sum() / 1_000_000.0)).append('\n');
         }
         return sb.toString();
     }

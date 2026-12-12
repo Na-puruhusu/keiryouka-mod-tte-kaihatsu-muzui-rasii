@@ -20,6 +20,17 @@ public abstract class MixinNoiseChunkProbe {
         Probe.NOISE_CHUNKS.incrementAndGet();
     }
 
+    // NoiseChunk の作成（チャンク生成で使う入口）。コンストラクターの先頭への差し込みは避けて、呼び出し口で測る。
+    @Inject(method = "forChunk", at = @At("HEAD"))
+    private static void keiryouka$forChunkBegin(CallbackInfoReturnable<NoiseChunk> cir) {
+        Probe.enter(Probe.Stage.NOISE_CHUNK_INIT);
+    }
+
+    @Inject(method = "forChunk", at = @At("RETURN"))
+    private static void keiryouka$forChunkEnd(CallbackInfoReturnable<NoiseChunk> cir) {
+        Probe.exit(Probe.Stage.NOISE_CHUNK_INIT);
+    }
+
     // 角点の計算: 最初の列と、セルの列を進めるたびの列。
     @Inject(method = "initializeForFirstCellX", at = @At("HEAD"))
     private void keiryouka$cornersFirstBegin(CallbackInfo ci) {
